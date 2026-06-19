@@ -1,0 +1,112 @@
+{% extends "Master/MenuTemplate.html.twig" %}
+
+{% block body %}
+    <div class="container-fluid">
+        <div class="row">
+            <div class="col-lg-10 offset-lg-1">
+
+                {# ---- Formulario de generación ---- #}
+                <div class="card shadow mt-4 mb-4">
+                    <div class="card-header">
+                        <h1 class="h5 mb-0">
+                            <i class="fas fa-file-invoice mr-1"></i>
+                            Descargar facturas rectificativas en ZIP
+                        </h1>
+                    </div>
+                    <div class="card-body">
+                        <p class="text-muted">
+                            Indica el rango de <b>ID interno</b> (<code>idfactura</code>). Solo se incluyen las
+                            facturas <b>rectificativas</b> (las que rectifican a otra factura). Se genera un PDF
+                            por cada una y todas se guardan dentro de un único ZIP.
+                        </p>
+                        <form method="post">
+                            {{ formToken() }}
+                            <input type="hidden" name="action" value="generar"/>
+                            <div class="form-row">
+                                <div class="col-sm-4 mb-2">
+                                    <label for="desde">Desde ID</label>
+                                    <input type="number" name="desde" id="desde" class="form-control" min="1" required/>
+                                </div>
+                                <div class="col-sm-4 mb-2">
+                                    <label for="hasta">Hasta ID</label>
+                                    <input type="number" name="hasta" id="hasta" class="form-control" min="1" placeholder="(vacío = hasta la última)"/>
+                                    <small class="form-text text-muted">Déjalo vacío para incluir hasta la última factura.</small>
+                                </div>
+                                <div class="col-sm-4 mb-2 align-self-end">
+                                    <button type="submit" class="btn btn-primary btn-block">
+                                        <i class="fas fa-cogs mr-1"></i> Generar ZIP
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                {# ---- Listado de ZIP generados ---- #}
+                <div class="card shadow mb-4">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <h2 class="h6 mb-0">
+                            <i class="fas fa-list mr-1"></i>
+                            Archivos generados
+                        </h2>
+                        {% if fsc.ficheros is not empty %}
+                            <form method="post" class="mb-0"
+                                  onsubmit="return confirm('¿Eliminar TODOS los archivos generados?');">
+                                {{ formToken() }}
+                                <input type="hidden" name="action" value="eliminar-todos"/>
+                                <button type="submit" class="btn btn-sm btn-outline-danger">
+                                    <i class="fas fa-trash mr-1"></i> Eliminar todos
+                                </button>
+                            </form>
+                        {% endif %}
+                    </div>
+                    <div class="card-body p-0">
+                        {% if fsc.ficheros is empty %}
+                            <p class="text-muted p-3 mb-0">Todavía no hay ningún archivo generado.</p>
+                        {% else %}
+                            <div class="table-responsive">
+                                <table class="table table-hover mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Archivo</th>
+                                            <th>Fecha</th>
+                                            <th class="text-right">Facturas</th>
+                                            <th class="text-right">Tamaño</th>
+                                            <th class="text-right">Acciones</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for f in fsc.ficheros %}
+                                            <tr>
+                                                <td><i class="fas fa-file-archive text-secondary mr-1"></i> {{ f.nombre }}</td>
+                                                <td>{{ f.fecha }}</td>
+                                                <td class="text-right">{{ f.num }}</td>
+                                                <td class="text-right">{{ f.tam }}</td>
+                                                <td class="text-right text-nowrap">
+                                                    <a class="btn btn-sm btn-success"
+                                                       href="{{ fsc.url() }}?action=descargar&file={{ f.nombre|url_encode }}">
+                                                        <i class="fas fa-download"></i> Descargar
+                                                    </a>
+                                                    <form method="post" class="d-inline"
+                                                          onsubmit="return confirm('¿Eliminar {{ f.nombre }}?');">
+                                                        {{ formToken() }}
+                                                        <input type="hidden" name="action" value="eliminar"/>
+                                                        <input type="hidden" name="file" value="{{ f.nombre }}"/>
+                                                        <button type="submit" class="btn btn-sm btn-danger">
+                                                            <i class="fas fa-trash"></i>
+                                                        </button>
+                                                    </form>
+                                                </td>
+                                            </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {% endif %}
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+{% endblock %}
