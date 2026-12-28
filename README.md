@@ -1,65 +1,115 @@
 # DescargaFacturasZIP
 
-Plugin para **FacturaScripts 2025** que permite descargar un rango de facturas de
-cliente en PDF (un fichero por factura) dentro de un único archivo ZIP.
+[![Última versión](https://img.shields.io/github/v/release/josAlba/FS_DescargaFacturasZIP?label=versi%C3%B3n)](https://github.com/josAlba/FS_DescargaFacturasZIP/releases/latest)
+[![FacturaScripts](https://img.shields.io/badge/FacturaScripts-2025-blue)](https://facturascripts.com)
+[![PHP](https://img.shields.io/badge/PHP-%E2%89%A5%208.0-777bb4)](https://www.php.net)
+[![Licencia: GPL v3](https://img.shields.io/badge/licencia-GPL%20v3-green)](LICENSE)
 
-## Funcionamiento
+Plugin para [FacturaScripts](https://facturascripts.com) que exporta de una sola vez un rango de
+facturas de cliente: genera un PDF por factura y los reúne en un único archivo ZIP.
 
-Añade una nueva opción en el menú **Exportar → Descargar facturas ZIP**. En esa
-pantalla se introduce un rango de **ID interno** (`idfactura`, "Desde" y "Hasta")
-y al pulsar *Generar ZIP* se crea un PDF por cada factura encontrada en ese rango,
-todos comprimidos en un mismo `.zip`.
+## Características
 
-Los ZIP no se descargan directamente: se **guardan** en `MyFiles/` y se muestran
-en una tabla en la misma pantalla, desde la que se pueden **descargar** o
-**eliminar**.
+- **Exportación masiva** por rango de ID interno, con límite superior opcional.
+- **Pantallas independientes** para facturas normales y rectificativas.
+- **Los mismos PDF que el botón de imprimir**: respeta el formato de impresión automático y el
+  idioma de cada cliente.
+- **Historial de archivos** para descargar o eliminar los ZIP generados, con purga automática a
+  los 30 días.
+- **Respeta los permisos de FacturaScripts**: exportar, eliminar y ver solo los datos propios.
+- **Preparado para rangos grandes**: procesa las facturas en bloques para contener el uso de memoria.
 
-El plugin aporta **dos pantallas** en el menú **Exportar**:
+## Requisitos
 
-- **Descargar facturas ZIP** — todas las facturas de cliente del rango.
-- **Descargar rectificativas ZIP** — solo las facturas **rectificativas** del
-  rango (las que tienen `idfacturarect`). Sus ZIP se guardan aparte, en
-  `MyFiles/DescargaRectificativasZIP/`.
+| Componente     | Versión                                 |
+|----------------|-----------------------------------------|
+| FacturaScripts | 2025 o superior (probado en 2025.81)    |
+| PHP            | 8.0 o superior (probado en 8.3)         |
+| Extensión PHP  | `zip`                                   |
 
 ## Instalación
 
-> ⚠️ El nombre de la carpeta del plugin **debe coincidir** con el campo `name`
-> del archivo `facturascripts.ini`, es decir, `DescargaFacturasZIP`.
+1. Descarga `DescargaFacturasZIP.zip` desde la
+   [última versión publicada](https://github.com/josAlba/FS_DescargaFacturasZIP/releases/latest).
+2. En FacturaScripts, abre **Administrador → Plugins** y sube el archivo, sin descomprimirlo.
+3. Activa **DescargaFacturasZIP**.
 
-1. Copia este directorio dentro de `Plugins/` de tu instalación, de forma que quede:
-   ```
-   FacturaScripts/Plugins/DescargaFacturasZIP/
-   ```
-   (Si el repositorio está clonado con otro nombre de carpeta, renómbrala a
-   `DescargaFacturasZIP`.)
-2. Entra en **Panel de administración → Plugins**, activa `DescargaFacturasZIP`
-   y deja que FacturaScripts reconstruya (se regenera el namespace `Dinamic`).
-3. Abre **Exportar → Descargar facturas ZIP**.
+Para actualizar, sube el nuevo ZIP del mismo modo. Los archivos ya generados se conservan.
 
-También puedes empaquetar la carpeta en un ZIP y subirla desde la propia pantalla
-de Plugins de FacturaScripts.
+> Usa el archivo `DescargaFacturasZIP.zip` de la versión publicada, no el «Source code» que GitHub
+> añade automáticamente.
 
-## Estructura
+## Uso
+
+El plugin añade dos opciones al menú **exportar**:
+
+| Pantalla                         | Facturas que incluye                          |
+|----------------------------------|-----------------------------------------------|
+| **Descargar facturas ZIP**       | Las que no rectifican a otra factura          |
+| **Descargar rectificativas ZIP** | Solo las que rectifican a otra factura        |
+
+1. Indica el ID inicial en **Desde ID**.
+2. Indica el ID final en **Hasta ID**, o déjalo vacío para llegar hasta la última factura.
+3. Pulsa **Generar ZIP**. El archivo aparece en la tabla inferior, listo para descargar.
+
+El rango usa el **ID interno** de la factura (`idfactura`), no su código visible. Lo encontrarás en
+la dirección de la página al abrir una factura: `EditFacturaCliente?code=123`.
+
+### Nombres de archivo
+
+Cada PDF se nombra `Factura_<ejercicio>_<serie>_<número>.pdf`; por ejemplo, `Factura_2026_A_15.pdf`.
+
+## Permisos
+
+Se configuran por rol, en cada una de las dos pantallas:
+
+| Permiso                 | Efecto                                                                         |
+|-------------------------|--------------------------------------------------------------------------------|
+| Permitir exportar       | Necesario para generar y descargar archivos                                    |
+| Permitir eliminar       | Necesario para eliminar archivos                                               |
+| Mostrar solamente registros del usuario | Limita las facturas a las del usuario, las de su agente y las que no tienen usuario asignado. Sus ZIP se guardan en una carpeta privada |
+
+## Almacenamiento
+
+| Contenido                                  | Carpeta                                  |
+|--------------------------------------------|------------------------------------------|
+| ZIP de facturas                            | `MyFiles/DescargaFacturasZIP/`           |
+| ZIP de rectificativas                      | `MyFiles/DescargaRectificativasZIP/`     |
+| ZIP de usuarios limitados a datos propios  | Subcarpeta `usuario_<nick>/` de la anterior |
+
+La purga de archivos con más de 30 días se ejecuta al abrir cada pantalla. El plazo se define en la
+constante `DIAS_RETENCION` del controlador. Desinstalar el plugin no elimina estos archivos.
+
+## Resolución de problemas
+
+- **La página agota el tiempo de espera.** La generación ocurre durante la petición web. Si tu
+  servidor o proxy corta las peticiones largas, divide el rango en tramos más pequeños.
+- **El aviso indica facturas con errores.** El ZIP contiene el resto; el registro detalla qué
+  facturas han fallado y por qué.
+- **No se ha podido escribir el archivo ZIP.** Comprueba el espacio en disco y los permisos de
+  escritura de `MyFiles`.
+
+## Desarrollo
 
 ```
 DescargaFacturasZIP/
-├── facturascripts.ini                     # metadatos del plugin
-├── Init.php                               # clase de arranque
-├── Controller/DescargaFacturasZIP.php     # genera los PDF y el ZIP
-└── View/DescargaFacturasZIP.html.twig     # formulario del rango
+├── Controller/
+│   ├── DescargaFacturasZIP.php          # lógica de generación, descarga y purga
+│   └── DescargaRectificativasZIP.php    # variante para rectificativas
+├── View/                                # plantillas Twig de ambas pantallas
+├── Init.php                             # clase de arranque
+└── facturascripts.ini                   # metadatos del plugin
 ```
 
-## Notas técnicas
+Para trabajar sobre el código, clona el repositorio en `Plugins/DescargaFacturasZIP`: el nombre de
+la carpeta debe coincidir con el campo `name` de `facturascripts.ini`.
 
-- Usa `FacturaScripts\Dinamic\Lib\Export\PDFExport` para generar cada PDF (el
-  mismo motor que el botón de imprimir de las facturas).
-- El rango filtra por `idfactura` (clave primaria), no por el código visible.
-- Los ZIP se almacenan en `MyFiles/DescargaFacturasZIP/`. Puedes eliminarlos uno
-  a uno o todos a la vez desde la propia pantalla.
-- **Purga automática:** al abrir la pantalla se borran los ZIP con más de 30 días
-  (constante `DIAS_RETENCION` en el controlador).
-- La generación amplía `set_time_limit` y `memory_limit`, y captura errores por
-  factura: si una falla, se omite y se sigue con el resto (se informa en el log).
-- Requiere la extensión `ZipArchive` de PHP (habitual en cualquier instalación).
-- Para rangos muy grandes la generación se hace en memoria; si tu servidor tiene
-  poca RAM o un `max_execution_time` bajo, descarga en bloques más pequeños.
+El ZIP instalable se genera a partir de una etiqueta:
+
+```bash
+git archive --format=zip --prefix=DescargaFacturasZIP/ -o DescargaFacturasZIP.zip v1.1
+```
+
+## Licencia
+
+Distribuido bajo la [GNU General Public License v3.0](LICENSE).

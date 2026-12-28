@@ -23,6 +23,12 @@ class DescargaFacturasZIP extends Controller
     const DIAS_RETENCION = 30;
 
     /**
+     * Facturas que se procesan en cada bloque. Al terminar cada bloque se vuelca
+     * el ZIP a disco, para que el consumo de memoria no crezca con el rango.
+     */
+    const FACTURAS_POR_BLOQUE = 200;
+
+    /**
      * Listado de archivos ZIP guardados, para mostrar en la plantilla.
      *
      * @var array
@@ -49,8 +55,10 @@ class DescargaFacturasZIP extends Controller
                 break;
 
             case 'descargar':
-                $this->descargarAction();
-                return; // la respuesta es el binario, no renderizamos plantilla
+                if ($this->descargarAction()) {
+                    return; // la respuesta es el binario, no renderizamos plantilla
+                }
+                break;
 
             case 'eliminar':
                 $this->eliminarAction();
@@ -89,15 +97,53 @@ class DescargaFacturasZIP extends Controller
     }
 
     /**
+     * Filtro de propietario, con el mismo criterio que los listados del núcleo:
+     * si el usuario solo puede ver sus datos, se limita a las facturas creadas
+     * por él, las que no tienen usuario y las de su agente.
+     *
+     * @return DataBaseWhere[]
+     */
+    protected function filtroPropietario(): array
+    {
+        if (false === $this->permissions->onlyOwnerData) {
+            return [];
+        }
+
+        // DataBaseWhere agrupa los OR entre paréntesis
+        $where = [
+            new DataBaseWhere('nick', $this->user->nick),
+            new DataBaseWhere('nick', null, 'IS', 'OR'),
+        ];
+        if ($this->user->codagente) {
+            $where[] = new DataBaseWhere('codagente', $this->user->codagente, '=', 'OR');
+        }
+        return $where;
+    }
+
+    /**
      * Ruta de la carpeta donde se guardan los ZIP. La crea si no existe.
+     *
+     * Los usuarios que solo pueden ver sus datos trabajan en una subcarpeta
+     * propia, para que no accedan a los ZIP generados por los demás.
      */
     protected function carpetaZips(): string
     {
         $dir = Tools::folder('MyFiles', $this->carpetaNombre());
-        if (false === is_dir($dir)) {
-            mkdir($dir, 0777, true);
+        if ($this->permissions->onlyOwnerData) {
+            $dir .= DIRECTORY_SEPARATOR . 'usuario_' . preg_replace('/[^\w.+\-]/', '_', $this->user->nick);
         }
+
+        Tools::folderCheckOrCreate($dir);
         return $dir;
+    }
+
+    /**
+     * Convierte un ID recibido del formulario a entero positivo, o null si no es válido.
+     */
+    protected function leerId(string $valor): ?int
+    {
+        $id = filter_var($valor, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return $id === false ? null : $id;
     }
 
     /**
@@ -105,6 +151,11 @@ class DescargaFacturasZIP extends Controller
      */
     protected function generarAction(): void
     {
+        if (false === $this->permissions->allowExport) {
+            Tools::log()->warning('no-print-permission');
+            return;
+        }
+
         if (false === $this->validateFormToken()) {
             return;
         }
@@ -114,25 +165,19 @@ class DescargaFacturasZIP extends Controller
             return;
         }
 
-        $desde = (int)$this->request->request->get('desde', 0);
+        $desde = $this->leerId(trim((string)$this->request->request->get('desde', '')));
         // "Hasta" vacío => sin tope superior (hasta la última factura).
         $hastaRaw = trim((string)$this->request->request->get('hasta', ''));
-        $hasta = $hastaRaw === '' ? 0 : (int)$hastaRaw;
+        $hasta = $hastaRaw === '' ? null : $this->leerId($hastaRaw);
 
-        if ($desde <= 0 || ($hasta > 0 && $hasta < $desde)) {
+        if ($desde === null
+            || ($hastaRaw !== '' && $hasta === null)
+            || ($hasta !== null && $hasta < $desde)) {
             Tools::log()->warning('Rango de ID no válido. Revisa los valores "Desde" y "Hasta".');
             return;
         }
 
-        $where = [new DataBaseWhere('idfactura', $desde, '>=')];
-        if ($hasta > 0) {
-            $where[] = new DataBaseWhere('idfactura', $hasta, '<=');
-        }
-        $where = array_merge($where, $this->filtrosExtra());
-        $facturaModel = new FacturaCliente();
-        // limit 0 => devuelve todas las que cumplan el filtro
-        $facturas = $facturaModel->all($where, ['idfactura' => 'ASC'], 0, 0);
-
+        $facturas = $this->cargarBloque($desde, $hasta);
         if (empty($facturas)) {
             Tools::log()->warning('No se han encontrado facturas de cliente en ese rango de ID.');
             return;
@@ -145,46 +190,39 @@ class DescargaFacturasZIP extends Controller
             @ini_set('memory_limit', '512M');
         }
 
-        // Para el nombre, si no había tope usamos el ID de la última factura encontrada.
-        $hastaNombre = $hasta > 0 ? $hasta : (int)end($facturas)->idfactura;
-        $nombreZip = 'facturas_' . $desde . '-' . $hastaNombre . '_' . date('Ymd-His') . '.zip';
-        $zipPath = $this->carpetaZips() . DIRECTORY_SEPARATOR . $nombreZip;
-
-        $zip = new \ZipArchive();
-        if (true !== $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE)) {
-            Tools::log()->error('No se ha podido crear el archivo ZIP.');
-            return;
-        }
+        // Trabajamos sobre un archivo temporal y solo lo publicamos si termina bien.
+        $carpeta = $this->carpetaZips() . DIRECTORY_SEPARATOR;
+        $tmpPath = $carpeta . uniqid('zip_', true) . '.tmp';
 
         $usados = [];
         $ok = 0;
         $errores = 0;
-        foreach ($facturas as $factura) {
-            try {
-                $pdfExport = new PDFExport();
-                $pdfExport->newDoc($factura->codigo, 0, '');
-                $pdfExport->addBusinessDocPage($factura);
-                $contenido = $pdfExport->getDoc();
-
-                if (empty($contenido)) {
-                    throw new \Exception('PDF vacío');
+        $ultimoId = $desde;
+        while (false === empty($facturas)) {
+            $anadidas = $this->anadirBloque($tmpPath, $facturas, $usados, $errores);
+            if ($anadidas === null) {
+                if (is_file($tmpPath)) {
+                    unlink($tmpPath);
                 }
-
-                $zip->addFromString($this->nombrePdf($factura, $usados), $contenido);
-                $ok++;
-            } catch (\Throwable $e) {
-                $errores++;
-                Tools::log()->warning('No se pudo generar el PDF de la factura ' . $factura->codigo . ': ' . $e->getMessage());
+                Tools::log()->error('No se ha podido escribir el archivo ZIP. Comprueba el espacio en disco y los permisos de MyFiles.');
+                return;
             }
+
+            $ok += $anadidas;
+            $ultimoId = (int)end($facturas)->idfactura;
+            $facturas = $this->cargarBloque($ultimoId + 1, $hasta);
         }
-        $zip->close();
 
         if ($ok === 0) {
-            // No se añadió ningún PDF: descartamos el ZIP vacío.
-            if (is_file($zipPath)) {
-                unlink($zipPath);
-            }
             Tools::log()->error('No se ha podido generar ningún PDF del rango indicado.');
+            return;
+        }
+
+        // Para el nombre, si no había tope usamos el ID de la última factura encontrada.
+        $nombreZip = 'facturas_' . $desde . '-' . ($hasta ?? $ultimoId) . '_' . date('Ymd-His') . '.zip';
+        if (false === rename($tmpPath, $carpeta . $nombreZip)) {
+            unlink($tmpPath);
+            Tools::log()->error('No se ha podido guardar el archivo ZIP.');
             return;
         }
 
@@ -196,23 +234,103 @@ class DescargaFacturasZIP extends Controller
     }
 
     /**
-     * Envía al navegador un ZIP ya generado.
+     * Devuelve el siguiente bloque de facturas del rango, ordenadas por ID.
+     *
+     * @return FacturaCliente[]
      */
-    protected function descargarAction(): void
+    protected function cargarBloque(int $desde, ?int $hasta): array
     {
+        $where = [new DataBaseWhere('idfactura', $desde, '>=')];
+        if ($hasta !== null) {
+            $where[] = new DataBaseWhere('idfactura', $hasta, '<=');
+        }
+        $where = array_merge($where, $this->filtrosExtra(), $this->filtroPropietario());
+
+        $facturaModel = new FacturaCliente();
+        return $facturaModel->all($where, ['idfactura' => 'ASC'], 0, self::FACTURAS_POR_BLOQUE);
+    }
+
+    /**
+     * Añade al ZIP un PDF por cada factura del bloque y lo vuelca a disco.
+     *
+     * @return int|null número de PDF añadidos, o null si no se pudo escribir el ZIP
+     */
+    protected function anadirBloque(string $zipPath, array $facturas, array &$usados, int &$errores): ?int
+    {
+        $zip = new \ZipArchive();
+        if (true !== $zip->open($zipPath, \ZipArchive::CREATE)) {
+            return null;
+        }
+
+        $ok = 0;
+        foreach ($facturas as $factura) {
+            try {
+                $contenido = $this->generarPdf($factura);
+            } catch (\Throwable $e) {
+                $errores++;
+                Tools::log()->warning('No se pudo generar el PDF de la factura ' . $factura->codigo . ': ' . $e->getMessage());
+                continue;
+            }
+
+            if (false === $zip->addFromString($this->nombrePdf($factura, $usados), $contenido)) {
+                $zip->unchangeAll();
+                @$zip->close();
+                return null;
+            }
+            $ok++;
+        }
+
+        // Es close() quien escribe en disco: si falla, el ZIP no es válido.
+        return @$zip->close() ? $ok : null;
+    }
+
+    /**
+     * Genera el PDF de una factura en el idioma del cliente, igual que hace
+     * el botón de imprimir de la propia factura.
+     */
+    protected function generarPdf($factura): string
+    {
+        $pdfExport = new PDFExport();
+        $pdfExport->newDoc($factura->codigo, 0, $factura->getSubject()->langcode ?? '');
+        $pdfExport->addBusinessDocPage($factura);
+
+        $contenido = (string)$pdfExport->getDoc();
+        if ($contenido === '') {
+            throw new \Exception('PDF vacío');
+        }
+        return $contenido;
+    }
+
+    /**
+     * Envía al navegador un ZIP ya generado.
+     *
+     * @return bool false si no hay permiso y se debe mostrar la pantalla
+     */
+    protected function descargarAction(): bool
+    {
+        if (false === $this->permissions->allowExport) {
+            Tools::log()->warning('no-print-permission');
+            return false;
+        }
+
         $this->setTemplate(false);
 
         $ruta = $this->rutaSegura((string)$this->request->query->get('file', ''));
         if ($ruta === '' || false === is_file($ruta)) {
-            $this->response->setStatusCode(404);
+            $this->response->setHttpCode(404);
             $this->response->setContent('Archivo no encontrado.');
-            return;
+            return true;
         }
 
-        $this->response->headers->set('Content-Type', 'application/zip');
-        $this->response->headers->set('Content-Disposition', 'attachment; filename="' . basename($ruta) . '"');
-        $this->response->headers->set('Content-Length', (string)filesize($ruta));
-        $this->response->setContent(file_get_contents($ruta));
+        // Sin buffers de salida el archivo se envía por partes, sin cargarlo en memoria.
+        while (ob_get_level() > 0 && @ob_end_clean()) {
+            continue;
+        }
+
+        // download() ya envía cabeceras y contenido: evitamos un segundo envío.
+        $this->response->download($ruta, basename($ruta));
+        $this->response->disableSend();
+        return true;
     }
 
     /**
@@ -220,6 +338,11 @@ class DescargaFacturasZIP extends Controller
      */
     protected function eliminarAction(): void
     {
+        if (false === $this->permissions->allowDelete) {
+            Tools::log()->warning('not-allowed-delete');
+            return;
+        }
+
         if (false === $this->validateFormToken()) {
             return;
         }
@@ -227,8 +350,11 @@ class DescargaFacturasZIP extends Controller
         $ruta = $this->rutaSegura((string)$this->request->request->get('file', ''));
         if ($ruta !== '' && is_file($ruta)) {
             $nombre = basename($ruta);
-            unlink($ruta);
-            Tools::log()->notice('Archivo eliminado: ' . $nombre);
+            if (unlink($ruta)) {
+                Tools::log()->notice('Archivo eliminado: ' . $nombre);
+            } else {
+                Tools::log()->error('No se ha podido eliminar el archivo: ' . $nombre);
+            }
             return;
         }
 
@@ -240,6 +366,11 @@ class DescargaFacturasZIP extends Controller
      */
     protected function eliminarTodosAction(): void
     {
+        if (false === $this->permissions->allowDelete) {
+            Tools::log()->warning('not-allowed-delete');
+            return;
+        }
+
         if (false === $this->validateFormToken()) {
             return;
         }
@@ -255,13 +386,24 @@ class DescargaFacturasZIP extends Controller
     }
 
     /**
-     * Borra automáticamente los ZIP que superan los días de retención.
+     * Borra automáticamente los ZIP que superan los días de retención, tanto los
+     * comunes como los de las subcarpetas de usuario, y los temporales huérfanos.
      */
     protected function purgarAntiguos(): void
     {
+        $base = Tools::folder('MyFiles', $this->carpetaNombre()) . DIRECTORY_SEPARATOR;
+        $subcarpetas = $base . 'usuario_*' . DIRECTORY_SEPARATOR;
+
+        // Un temporal de más de un día es de una generación interrumpida.
+        foreach (array_merge(glob($base . '*.tmp') ?: [], glob($subcarpetas . '*.tmp') ?: []) as $ruta) {
+            if (filemtime($ruta) < time() - 86400) {
+                @unlink($ruta);
+            }
+        }
+
         $limite = time() - (self::DIAS_RETENCION * 86400);
         $purgados = 0;
-        foreach (glob($this->carpetaZips() . DIRECTORY_SEPARATOR . '*.zip') ?: [] as $ruta) {
+        foreach (array_merge(glob($base . '*.zip') ?: [], glob($subcarpetas . '*.zip') ?: []) as $ruta) {
             if (filemtime($ruta) < $limite && unlink($ruta)) {
                 $purgados++;
             }
@@ -327,7 +469,10 @@ class DescargaFacturasZIP extends Controller
     }
 
     /**
-     * Devuelve un nombre de fichero único y seguro: Factura_<año>_<numero>.pdf
+     * Devuelve un nombre de fichero único y seguro:
+     * Factura_<ejercicio>_<serie>_<numero>.pdf
+     *
+     * La serie es necesaria porque cada una lleva su propia numeración.
      */
     protected function nombrePdf($factura, array &$usados): string
     {
@@ -345,16 +490,16 @@ class DescargaFacturasZIP extends Controller
         $limpiar = function ($txt) {
             return preg_replace('/[^A-Za-z0-9_\-]/', '_', $txt);
         };
-        $base = 'Factura_' . $limpiar($anio) . '_' . $limpiar($numero);
+        $base = 'Factura_' . $limpiar($anio) . '_' . $limpiar((string)$factura->codserie) . '_' . $limpiar($numero);
         $nombre = $base . '.pdf';
 
         $i = 1;
-        while (in_array($nombre, $usados, true)) {
+        while (isset($usados[$nombre])) {
             $nombre = $base . '_' . $i . '.pdf';
             $i++;
         }
 
-        $usados[] = $nombre;
+        $usados[$nombre] = true;
         return $nombre;
     }
 

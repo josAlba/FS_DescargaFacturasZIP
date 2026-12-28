@@ -9,7 +9,7 @@
                 <div class="card shadow mt-4 mb-4">
                     <div class="card-header">
                         <h1 class="h5 mb-0">
-                            <i class="fas fa-file-archive mr-1"></i>
+                            <i class="fas fa-file-archive me-1"></i>
                             Descargar facturas de cliente en ZIP
                         </h1>
                     </div>
@@ -17,27 +17,34 @@
                         <p class="text-muted">
                             Indica el rango de <b>ID interno</b> (<code>idfactura</code>) de las facturas de
                             cliente. Se genera un PDF por cada factura y todos se guardan dentro de un único ZIP.
+                            Las facturas rectificativas no se incluyen: tienen su propia pantalla.
                         </p>
+                        {% if fsc.permissions.allowExport %}
                         <form method="post">
                             {{ formToken() }}
                             <input type="hidden" name="action" value="generar"/>
-                            <div class="form-row">
-                                <div class="col-sm-4 mb-2">
-                                    <label for="desde">Desde ID</label>
+                            <div class="row g-3">
+                                <div class="col-sm-4">
+                                    <label class="form-label" for="desde">Desde ID</label>
                                     <input type="number" name="desde" id="desde" class="form-control" min="1" required/>
                                 </div>
-                                <div class="col-sm-4 mb-2">
-                                    <label for="hasta">Hasta ID</label>
+                                <div class="col-sm-4">
+                                    <label class="form-label" for="hasta">Hasta ID</label>
                                     <input type="number" name="hasta" id="hasta" class="form-control" min="1" placeholder="(vacío = hasta la última)"/>
                                     <small class="form-text text-muted">Déjalo vacío para incluir hasta la última factura.</small>
                                 </div>
-                                <div class="col-sm-4 mb-2 align-self-end">
-                                    <button type="submit" class="btn btn-primary btn-block">
-                                        <i class="fas fa-cogs mr-1"></i> Generar ZIP
+                                <div class="col-sm-4">
+                                    {# etiqueta vacía para alinear el botón con los campos #}
+                                    <span class="form-label d-none d-sm-inline-block">&nbsp;</span>
+                                    <button type="submit" class="btn btn-primary w-100">
+                                        <i class="fas fa-cogs me-1"></i> Generar ZIP
                                     </button>
                                 </div>
                             </div>
                         </form>
+                        {% else %}
+                            <div class="alert alert-warning mb-0">{{ trans('no-print-permission') }}</div>
+                        {% endif %}
                     </div>
                 </div>
 
@@ -45,16 +52,16 @@
                 <div class="card shadow mb-4">
                     <div class="card-header d-flex justify-content-between align-items-center">
                         <h2 class="h6 mb-0">
-                            <i class="fas fa-list mr-1"></i>
+                            <i class="fas fa-list me-1"></i>
                             Archivos generados
                         </h2>
-                        {% if fsc.ficheros is not empty %}
+                        {% if fsc.ficheros is not empty and fsc.permissions.allowDelete %}
                             <form method="post" class="mb-0"
                                   onsubmit="return confirm('¿Eliminar TODOS los archivos generados?');">
                                 {{ formToken() }}
                                 <input type="hidden" name="action" value="eliminar-todos"/>
                                 <button type="submit" class="btn btn-sm btn-outline-danger">
-                                    <i class="fas fa-trash mr-1"></i> Eliminar todos
+                                    <i class="fas fa-trash me-1"></i> Eliminar todos
                                 </button>
                             </form>
                         {% endif %}
@@ -69,25 +76,28 @@
                                         <tr>
                                             <th>Archivo</th>
                                             <th>Fecha</th>
-                                            <th class="text-right">Facturas</th>
-                                            <th class="text-right">Tamaño</th>
-                                            <th class="text-right">Acciones</th>
+                                            <th class="text-end">Facturas</th>
+                                            <th class="text-end">Tamaño</th>
+                                            <th class="text-end">Acciones</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {% for f in fsc.ficheros %}
                                             <tr>
-                                                <td><i class="fas fa-file-archive text-secondary mr-1"></i> {{ f.nombre }}</td>
+                                                <td><i class="fas fa-file-archive text-secondary me-1"></i> {{ f.nombre }}</td>
                                                 <td>{{ f.fecha }}</td>
-                                                <td class="text-right">{{ f.num }}</td>
-                                                <td class="text-right">{{ f.tam }}</td>
-                                                <td class="text-right text-nowrap">
+                                                <td class="text-end">{{ f.num }}</td>
+                                                <td class="text-end">{{ f.tam }}</td>
+                                                <td class="text-end text-nowrap">
+                                                    {% if fsc.permissions.allowExport %}
                                                     <a class="btn btn-sm btn-success"
                                                        href="{{ fsc.url() }}?action=descargar&file={{ f.nombre|url_encode }}">
                                                         <i class="fas fa-download"></i> Descargar
                                                     </a>
+                                                    {% endif %}
+                                                    {% if fsc.permissions.allowDelete %}
                                                     <form method="post" class="d-inline"
-                                                          onsubmit="return confirm('¿Eliminar {{ f.nombre }}?');">
+                                                          onsubmit="return confirm('¿Eliminar {{ f.nombre|e('js') }}?');">
                                                         {{ formToken() }}
                                                         <input type="hidden" name="action" value="eliminar"/>
                                                         <input type="hidden" name="file" value="{{ f.nombre }}"/>
@@ -95,6 +105,7 @@
                                                             <i class="fas fa-trash"></i>
                                                         </button>
                                                     </form>
+                                                    {% endif %}
                                                 </td>
                                             </tr>
                                         {% endfor %}
